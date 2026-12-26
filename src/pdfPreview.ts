@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { Disposable } from './disposable';
@@ -10,6 +11,8 @@ type PreviewState = 'Disposed' | 'Visible' | 'Active';
 
 export class PdfPreview extends Disposable {
   private _previewState: PreviewState = 'Visible';
+  private _reloadTimer: NodeJS.Timeout | undefined;
+  private _deleteTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly extensionRoot: vscode.Uri,
@@ -51,23 +54,66 @@ export class PdfPreview extends Disposable {
     this._register(
       webviewEditor.onDidDispose(() => {
         this._previewState = 'Disposed';
+        if (this._reloadTimer) {
+          clearTimeout(this._reloadTimer);
+          this._reloadTimer = undefined;
+        }
+        if (this._deleteTimer) {
+          clearTimeout(this._deleteTimer);
+          this._deleteTimer = undefined;
+        }
       })
     );
+
+    const isSameFile = (uri: vscode.Uri): boolean =>
+      uri.fsPath.toLowerCase() === this.resource.fsPath.toLowerCase();
+
+    const scheduleReload = (): void => {
+      if (this._deleteTimer) {
+        clearTimeout(this._deleteTimer);
+        this._deleteTimer = undefined;
+      }
+      if (this._reloadTimer) {
+        clearTimeout(this._reloadTimer);
+      }
+      this._reloadTimer = setTimeout(() => {
+        this._reloadTimer = undefined;
+        this.reload();
+      }, 400);
+    };
 
     const watcher = this._register(
       vscode.workspace.createFileSystemWatcher(resource.fsPath)
     );
     this._register(
       watcher.onDidChange((e) => {
-        if (e.toString() === this.resource.toString()) {
-          this.reload();
+        if (isSameFile(e)) {
+          scheduleReload();
+        }
+      })
+    );
+    this._register(
+      watcher.onDidCreate((e) => {
+        if (isSameFile(e)) {
+          scheduleReload();
         }
       })
     );
     this._register(
       watcher.onDidDelete((e) => {
-        if (e.toString() === this.resource.toString()) {
-          this.webviewEditor.dispose();
+        if (isSameFile(e)) {
+          if (this._deleteTimer) {
+            clearTimeout(this._deleteTimer);
+          }
+          this._deleteTimer = setTimeout(() => {
+            this._deleteTimer = undefined;
+            if (
+              !fs.existsSync(this.resource.fsPath) &&
+              this._previewState !== 'Disposed'
+            ) {
+              this.webviewEditor.dispose();
+            }
+          }, 1000);
         }
       })
     );
@@ -395,6 +441,7 @@ export class PdfPreview extends Disposable {
 
                 <div id="editorModeSeparator" class="verticalToolbarSeparator"></div>
                 </div>
+                <button id="reloadPdf" class="toolbarButton" title="Reload PDF" tabindex="47" style="width:28px;font-size:16px;line-height:24px;text-align:center;">&#x21bb;</button>
                 <button id="secondaryToolbarToggle" class="toolbarButton" title="Tools" tabindex="48" data-l10n-id="tools" aria-expanded="false" aria-controls="secondaryToolbar">
                   <span data-l10n-id="tools_label">Tools</span>
                 </button>
